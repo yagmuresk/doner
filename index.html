@@ -1,0 +1,744 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Döner</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0b0807; overflow: hidden; }
+  body { display: grid; place-items: center; cursor: pointer; user-select: none; }
+  pre { margin: 0; font-family: Menlo, Consolas, monospace; line-height: 1; letter-spacing: 0; }
+</style>
+</head>
+<body>
+<pre id="screen" aria-label="ASCII animation: a knife slices a döner onto an İskender plate, which is then served up close"></pre>
+<script>
+// ---- Canvas size (in characters). More cells = finer, "seen from far away" detail.
+const W = 170, H = 108;
+const CHAR_ASPECT = 0.6;               // character width / line height
+const cx = 74;                         // stick column
+const TOP = 12, BOTTOM = 88;           // rows covered by meat
+const FPS = 30;
+
+// Dark -> bright character ramp (70 levels)
+const RAMP = " .'`^\",:;Il!i><~+_-?][}{1)(|\\/tfjrxnuvczXYUJCLQ0OZmwqpdbkhao*#MW&8%B@$";
+const NAME = "eliz";                   // the whole animation is written with these letters
+const ESC = { "<": "&lt;", ">": "&gt;", "&": "&amp;" };
+
+const screen = document.getElementById("screen");
+function fit() {
+  const size = Math.min(innerHeight / H, innerWidth / (W * CHAR_ASPECT)) * 0.98;
+  screen.style.fontSize = size + "px";
+}
+addEventListener("resize", fit);
+fit();
+
+// ---- Helpers
+const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const ease = t => t * t * (3 - 2 * t);
+const mix = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+function hash(a, b) {
+  const n = Math.sin(a * 127.1 + b * 311.7) * 43758.5453;
+  return n - Math.floor(n);
+}
+function norm(v) {
+  const l = Math.hypot(v[0], v[1], v[2]);
+  return [v[0] / l, v[1] / l, v[2] / l];
+}
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const lumOf = c => (0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]) / 255;
+
+const LIGHT = norm([-0.55, -0.45, 0.7]);   // warm shop light, front-left, above
+const TAU = Math.PI * 2;
+
+// Colours
+const RAW    = [168, 80, 44];
+const GOLDEN = [206, 122, 56];
+const CHAR   = [62, 26, 12];
+const FAT    = [228, 178, 128];
+const SAUCE  = [176, 34, 18];
+
+// ---- Rendering
+let grid, colors;
+let ALPHA = 1;                             // fade applied to everything drawn while set
+function put(x, y, ch, rgb) {
+  x = Math.round(x); y = Math.round(y);
+  if (x < 0 || x >= W || y < 0 || y >= H || ALPHA < 0.04) return;
+  grid[y][x] = ch;
+  colors[y][x] = rgb && ALPHA < 1 ? rgb.map(c => c * ALPHA) : rgb;
+}
+const putCell = (...args) => put(...args);
+const shade = lum => RAMP[Math.floor(clamp(lum, 0, 0.999) * RAMP.length)];
+
+// Shop wall that turns into a wooden table as the camera moves to the plate
+// Faint tiled shop wall; fade 0 = fully visible, 1 = gone (plain dark screen)
+function drawBackground(fade) {
+  const k = 1 - fade;
+  if (k <= 0.04) return;
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const tile = (x % 14 === 0 || y % 8 === 0);
+      if (tile && hash(x, y) > 0.35) put(x, y, ".", [34 * k, 27 * k, 23 * k]);
+      else if (hash(x * 3, y * 7) > 0.985) put(x, y, "'", [28 * k, 22 * k, 19 * k]);
+    }
+  }
+}
+
+// =====================================================================
+// Döner on the stick
+// =====================================================================
+function baseRadius(y) {
+  const t = (y - TOP) / (BOTTOM - TOP);
+  let r = 22 - 11 * t;
+  if (t < 0.1) r *= Math.sqrt(1 - Math.pow(1 - t / 0.1, 2));
+  if (t > 0.94) r *= Math.sqrt(Math.max(0, 1 - Math.pow((t - 0.94) / 0.06, 2)));
+  return r;
+}
+const bump = (theta, y) =>
+  0.7 * Math.sin(3 * theta + y * 0.23) + 0.45 * Math.sin(7 * theta - y * 0.41 + 1.7);
+
+// grow: 0..1, the stick rises out of its stand
+function drawStick(grow = 1) {
+  const top = lerp(H - 9, 3, ease(grow));
+  for (let y = Math.round(top); y < H - 8; y++) {
+    put(cx - 1, y, "|", [150, 154, 160]);
+    put(cx, y, "I", [215, 218, 224]);
+    put(cx + 1, y, "|", [95, 98, 104]);
+  }
+  const t = Math.round(top);
+  put(cx - 1, t - 2, "(", [190, 192, 198]); put(cx, t - 2, "@", [230, 232, 236]); put(cx + 1, t - 2, ")", [130, 132, 138]);
+  put(cx - 1, t - 1, "/", [150, 154, 160]); put(cx, t - 1, "#", [180, 183, 188]); put(cx + 1, t - 1, "\\", [100, 102, 108]);
+  const y = H - 8;
+  for (let x = cx - 10; x <= cx + 10; x++) {
+    put(x, y, "_", [150, 154, 160]);
+    put(x, y + 1, "=", [110, 113, 120]);
+    put(x, y + 2, "#", [55, 57, 62]);
+  }
+}
+
+// grow: 0..1, meat layers are stacked onto the stick from the bottom up
+function drawMeat(time, spin, grow = 1, cutting = true) {
+  const knife = knifeState(time);
+  if (!cutting) knife.cutting = false;
+  for (let y = TOP; y <= BOTTOM; y++) {
+    const rBase = baseRadius(y);
+    if (rBase <= 0.2) continue;
+    const fromBottom = (BOTTOM - y) / (BOTTOM - TOP);
+    const g = ease(clamp((grow * 1.25 - fromBottom) / 0.25));     // each layer swells in
+    if (g <= 0.02) { rightEdge[y] = cx; continue; }
+    const rLeft  = g * (rBase + bump(-Math.PI / 2 + spin, y) * Math.min(1, rBase / 6)) / CHAR_ASPECT;
+    const rRight = g * (rBase + bump( Math.PI / 2 + spin, y) * Math.min(1, rBase / 6)) / CHAR_ASPECT;
+    rightEdge[y] = Math.round(cx + rRight);
+    const t = (y - TOP) / (BOTTOM - TOP);
+    const up = 0.14 + (t < 0.1 ? (1 - t / 0.1) * 1.6 : 0) - (t > 0.94 ? (t - 0.94) / 0.06 * 1.6 : 0);
+
+    for (let x = Math.floor(cx - rLeft); x <= Math.ceil(cx + rRight); x++) {
+      const dx = x - cx;
+      const s = dx < 0 ? dx / rLeft : dx / rRight;
+      if (s < -1 || s > 1) continue;
+
+      const phi = Math.asin(s);
+      const theta = phi + spin;
+      const n = norm([s, -up, Math.cos(phi)]);
+
+      const ang = ((theta % TAU) + TAU) % TAU;
+      const fine = hash(Math.floor(ang / TAU * 110), y);
+      const layer = y * 0.55 + 1.6 * Math.sin(2 * theta + y * 0.11) + 0.9 * Math.sin(5 * theta - y * 0.07);
+      const band = layer - Math.floor(layer);
+      const fat = clamp((band - 0.84) / 0.08) * clamp((0.98 - band) / 0.04);
+      const crisp = 0.5
+        + 0.22 * Math.sin(3 * theta + y * 0.21)
+        + 0.18 * Math.sin(8 * theta - y * 0.33 + 1)
+        + 0.12 * Math.sin(17 * theta + y * 0.6 + 2)
+        + (fine - 0.5) * 0.3;
+
+      let col = mix(RAW, GOLDEN, clamp((crisp - 0.3) * 2));
+      col = mix(col, CHAR, clamp((crisp - 0.74) * 3.5));
+      col = mix(col, FAT, fat * 0.75);
+
+      // Fresh cut face where the knife has just passed on this stroke
+      if (knife.cutting && s > 0.6 && y >= CUT_START && y <= knife.y) {
+        const fresh = clamp((s - 0.6) / 0.15) * clamp(1 - (knife.y - y) / 40);
+        col = mix(col, mix([200, 112, 78], FAT, fat * 0.6), fresh * 0.85);
+      }
+
+      const diff = Math.max(0, dot(n, LIGHT));
+      const reflZ = 2 * dot(n, LIGHT) * n[2] - LIGHT[2];
+      const spec = Math.pow(Math.max(0, reflZ), 16) * (1 - clamp(crisp - 0.5));
+      const rim  = Math.pow(1 - Math.abs(n[2]), 3) * 0.25;
+      const lit = 0.12 + 0.95 * diff + rim;
+      col = [col[0] * lit + spec * 240, col[1] * lit + spec * 215, col[2] * lit + spec * 170];
+      put(x, y, shade(Math.pow(clamp(lumOf(col) + (fine - 0.5) * 0.08), 0.8)), col);
+    }
+  }
+}
+
+// =====================================================================
+// Knife
+// =====================================================================
+const KNIFE_PERIOD = 3200;
+const CUT_START = TOP + 6, CUT_END = BOTTOM - 4;
+const rightEdge = [];
+let slices = [];
+let lastTime = 0;
+
+function knifeState(time) {
+  const p = (time % KNIFE_PERIOD) / KNIFE_PERIOD;
+  if (p < 0.78) {
+    const k = p / 0.78;
+    const e = ease(k) * 0.35 + k * 0.65;
+    return { cutting: true, y: CUT_START + e * (CUT_END - CUT_START), away: 0 };
+  }
+  const k = (p - 0.78) / 0.22;
+  return { cutting: false, y: CUT_END - k * (CUT_END - CUT_START), away: Math.sin(k * Math.PI) * 8 };
+}
+
+// enter: 0..1, the knife slides in from the right edge of the screen
+function drawKnife(time, canCut, enter = 1) {
+  const knife = knifeState(time);
+  const ky = Math.round(knife.y);
+  const tip = Math.round((rightEdge[ky] ?? cx + 20) - 14 + knife.away + (1 - ease(enter)) * 110);
+  const bladeLen = 46, handleLen = 24;
+  const hilt = tip + bladeLen;
+
+  const rows = [
+    { dy: -2, start: tip + 5, ch: "_", base: [120, 125, 132] },
+    { dy: -1, start: tip + 2, ch: "=", base: [175, 180, 188] },
+    { dy:  0, start: tip,     ch: "=", base: [215, 220, 228] },
+    { dy:  1, start: tip + 1, ch: "=", base: [190, 195, 204] },
+    { dy:  2, start: tip + 3, ch: "-", base: [245, 248, 252] },
+  ];
+  for (const r of rows) {
+    for (let x = r.start; x < hilt; x++) {
+      const shine = 0.72 + 0.28 * Math.sin((x - time / 30) * 0.22 + r.dy * 0.6);
+      put(x, ky + r.dy, r.ch, r.base.map(c => c * shine));
+    }
+  }
+  put(tip + 2, ky - 1, "/", [200, 205, 212]);
+  put(tip, ky, "<", [245, 248, 252]);
+  put(tip + 1, ky + 1, "\\", [220, 224, 232]);
+  put(tip + 3, ky + 2, "\\", [245, 248, 252]);
+
+  for (let dy = -3; dy <= 3; dy++) {
+    put(hilt, ky + dy, "[", [150, 152, 158]);
+    put(hilt + 1, ky + dy, "#", [190, 192, 198]);
+    put(hilt + 2, ky + dy, "]", [110, 112, 118]);
+  }
+  for (let x = hilt + 3; x <= hilt + 2 + handleLen; x++) {
+    const grain = hash(x, 5) > 0.7;
+    put(x, ky - 2, "_", [80, 48, 28]);
+    put(x, ky - 1, grain ? "=" : "#", [125, 76, 44]);
+    put(x, ky,     "#", [140, 86, 50]);
+    put(x, ky + 1, grain ? "=" : "#", [110, 66, 38]);
+    put(x, ky + 2, "-", [60, 36, 22]);
+    if ((x - hilt) % 8 === 5) put(x, ky, "O", [215, 215, 220]);
+  }
+  const end = hilt + 3 + handleLen;
+  put(end, ky - 1, ")", [90, 54, 32]); put(end, ky, "|", [90, 54, 32]); put(end, ky + 1, ")", [90, 54, 32]);
+
+  // Shave off a slice and aim it at a spot on the meat pile of the plate
+  if (canCut && knife.cutting && Math.random() < 0.9) {
+    const x = tip + 4 + Math.random() * 10, y = ky + 3;
+    const reach = moundRadius(Math.min(1, fill + 0.15)) * 0.9;
+    const r = reach * Math.sqrt(Math.random()), a = Math.random() * TAU;
+    const tu = MOUND_U + Math.cos(a) * r, tv = MOUND_V + Math.sin(a) * r * 0.92;
+    const landY = PLATE_Y + (tv - moundHeight(tu, tv) * LIFT) * PLATE_B;
+    const fallTime = Math.sqrt(2 * Math.max(1, landY - y) / GRAVITY);
+    slices.push({
+      x, y, vx: (PLATE_X + tu * PLATE_A - x) / fallTime, vy: 0, tu, tv, landY,
+      tone: Math.random(),
+      size: 7 + Math.random() * 4,            // length of the sheet in columns
+      phase: Math.random() * TAU,             // where it is in its flutter
+      look: MEAT_LOOKS[Math.floor(Math.random() * MEAT_LOOKS.length)],
+    });
+  }
+}
+
+function drawSlices(time) {
+  const dt = Math.min(100, time - lastTime) / 1000;
+  lastTime = time;
+  slices = slices.filter(s => {
+    s.vy += GRAVITY * dt;
+    s.x += s.vx * dt;
+    s.y += s.vy * dt;
+    if (s.y >= s.landY) {                            // landed: it becomes a slice on the plate
+      addPiece(s.tu, s.tv, s.tone, time);
+      fill = Math.min(1, fill + FILL_PER_SLICE);
+      return false;
+    }
+    return true;
+  });
+  // Falling slice: a thin sheet of meat that tilts and turns like paper as it drops
+  for (const s of slices) {
+    const tiltA = 0.75 * Math.sin(time / 170 + s.phase);              // rocking left/right
+    const turn = Math.cos(time / 240 + s.phase * 1.3);                // turning: face-on or edge-on
+    const face = 0.3 + 0.7 * Math.abs(turn);
+    const half = s.size * face / 2;
+    const sway = Math.sin(time / 300 + s.phase) * 1.5;
+    const base = mix(s.look[0], s.look[1], s.tone);
+    // Which side faces us: the browned top or the paler underside
+    const side = turn > 0 ? base : mix(base, FAT, 0.35);
+    const ch = face < 0.45 ? "-" : Math.abs(tiltA) < 0.3 ? "=" : tiltA > 0 ? "\\" : "/";
+    for (let i = -half; i <= half; i += 0.5) {
+      const x = s.x + sway + i * Math.cos(tiltA);
+      const y = s.y + i * Math.sin(tiltA) * CHAR_ASPECT;
+      const end = Math.abs(i) > half - 1;
+      put(x, y, end ? (face < 0.45 ? "-" : "~") : ch, end ? mix(side, CHAR, 0.55) : side);
+    }
+  }
+}
+
+// ---- Döner slices lying on the plate, kept in a grid of buckets for fast lookup
+let pieces = [];
+let buckets = new Map();
+const BUCKET = 0.08;
+// Each slice gets its own look so neighbours are easy to tell apart
+const MEAT_LOOKS = [
+  [[220, 140, 66], [170, 88, 38]],    // golden
+  [[196, 104, 52], [140, 62, 28]],    // reddish brown
+  [[168, 86, 40], [104, 46, 20]],     // dark, well done
+  [[232, 162, 96], [190, 112, 58]],   // pale and fatty
+];
+function addPiece(u, v, tone, time) {
+  // Slices stack: one that lands on another sits a layer higher
+  const under = pieceAt(u, v);
+  const p = {
+    u, v, tone, born: time, z: pieces.length,
+    stack: under ? Math.min(6, under.p.stack + 1) : 0,
+    look: MEAT_LOOKS[Math.floor(Math.random() * MEAT_LOOKS.length)],
+    // Thin, wide sheets of meat (like paper), slightly bent and rippled
+    ang: Math.random() * Math.PI, len: 0.13 + Math.random() * 0.07,
+    w: 0.05 + Math.random() * 0.025, curl: (Math.random() - 0.5) * 0.6,
+    wave: Math.random() * TAU,
+  };
+  pieces.push(p);
+  const r = p.len + p.w;
+  for (let i = Math.floor((u - r) / BUCKET); i <= Math.floor((u + r) / BUCKET); i++)
+    for (let j = Math.floor((v - r) / BUCKET); j <= Math.floor((v + r) / BUCKET); j++) {
+      const key = i * 1000 + j;
+      if (!buckets.has(key)) buckets.set(key, []);
+      buckets.get(key).push(p);
+    }
+}
+function clearPieces() { pieces = []; buckets = new Map(); fill = 0; }
+
+// Top-most slice covering (u, v), with its local shape info
+function pieceAt(u, v) {
+  const list = buckets.get(Math.floor(u / BUCKET) * 1000 + Math.floor(v / BUCKET));
+  if (!list) return null;
+  let best = null;
+  for (const p of list) {
+    if (best && p.z < best.p.z) continue;
+    const du = u - p.u, dv = v - p.v;
+    const c = Math.cos(p.ang), s = Math.sin(p.ang);
+    const a = c * du + s * dv, b = -s * du + c * dv;
+    const along = a / p.len;
+    if (Math.abs(along) > 1) continue;
+    const bc = b - p.curl * (1 - along * along) * p.len * 0.5;       // bent strip
+    const width = p.w * (1 - 0.4 * along * along);                    // narrower at the ends
+    if (Math.abs(bc) > width) continue;
+    best = { p, along, edge: Math.abs(bc) / width, a };
+  }
+  return best;
+}
+
+// =====================================================================
+// İskender plate, rendered as a small 3D height field so it can zoom
+// =====================================================================
+const PLATE_X = cx + 34, PLATE_Y = H - 15, PLATE_A = 44;   // centre (cols, rows) and half-width (cols)
+const PLATE_TILT = 0.45;                                   // how flat the oval looks from the side
+const GRAVITY = 60;                                        // rows / s²
+const LIFT = 0.35;                                         // how much food height rises on screen
+const PLATE_B = PLATE_A * CHAR_ASPECT * PLATE_TILT;        // rows per plate unit at normal size
+const FILL_PER_SLICE = 0.011;                              // ~90 sheets make a full portion
+let fill = 0;                                              // 0 = empty plate, 1 = full portion
+let dressed = 0;                                           // 0..1, sauce + butter poured over at the end
+
+const WHITE   = [236, 234, 228];
+const BLUE    = [42, 78, 168];
+const BUTTER  = [250, 214, 110];
+const PARSLEY = [62, 142, 46];
+
+// Döner mound in the middle of the plate
+const MOUND_U = 0.01, MOUND_V = -0.04;
+const moundRadius = f => 0.66 * Math.sqrt(f) + 0.04;
+function moundHeight(u, v, f = fill) {
+  const rm = moundRadius(f);
+  const dm = Math.hypot((u - MOUND_U) / rm, (v - MOUND_V) / (rm * 0.92));
+  return dm < 1 ? 0.14 + 0.5 * Math.sqrt(f) * Math.pow(1 - dm * dm, 0.7) : 0.15;
+}
+
+// Small round thing scattered on a grid: returns 0..1 distance inside a blob, or -1
+function speck(u, v, size, chance, seed, radius = 0.35) {
+  const gu = u / size, gv = v / size;
+  const ix = Math.floor(gu), iy = Math.floor(gv);
+  if (hash(ix + seed, iy) < 1 - chance) return -1;
+  const ox = 0.3 + 0.4 * hash(ix, iy + seed), oy = 0.3 + 0.4 * hash(iy, ix + seed);
+  const d = Math.hypot(gu - ix - ox, gv - iy - oy) / radius;
+  return d < 1 ? d : -1;
+}
+
+// Long roasted green pepper along a bent path from p0 to p1
+function pepperAt(u, v, p0, p1, bend, width, seed) {
+  const sx = p1[0] - p0[0], sy = p1[1] - p0[1], sl = Math.hypot(sx, sy);
+  const s = clamp(((u - p0[0]) * sx + (v - p0[1]) * sy) / (sl * sl));
+  const b = bend * Math.sin(Math.PI * s);
+  const px = p0[0] + sx * s - sy / sl * b, py = p0[1] + sy * s + sx / sl * b;
+  const stem = s < 0.08;
+  const w = stem ? width * 0.3 : width * Math.pow(Math.sin(Math.PI * clamp(s * 0.95 + 0.04)), 0.35);
+  const dp = Math.hypot(u - px, v - py);
+  if (dp >= w) return null;
+  const across = dp / w;
+  const h = 0.19 + (stem ? 0.03 : 0.08) * Math.sqrt(1 - across * across);
+  let col = stem ? [128, 140, 66] : mix([86, 160, 52], [48, 110, 34], across * 0.7 + 0.3 * hash(Math.floor(s * 30), seed));
+  if (!stem) {
+    if (Math.abs(Math.sin(s * 34 + seed)) > 0.93) col = mix(col, [38, 36, 18], 0.75);            // grill marks
+    if (speck(u, v, 0.03, 0.25, seed, 0.4) >= 0) col = mix(col, [52, 50, 22], 0.7);              // blistered skin
+    if (across < 0.25 && Math.sin(s * 9) > 0) col = mix(col, [170, 210, 120], 0.35);            // shiny ridge
+  }
+  return { h, col, gloss: 0.85 };
+}
+
+// Whole grilled tomato with grill marks, blisters and a green calyx
+function tomatoAt(u, v, cu, cv, r, seed) {
+  const du = (u - cu) / r, dv = (v - cv) / (r * 1.12);
+  const d = Math.hypot(du, dv);
+  if (d >= 1) return null;
+  let h = 0.15 + 0.22 * r / 0.15 * Math.sqrt(1 - d * d);
+  let col = mix([226, 58, 36], [150, 24, 14], Math.pow(d, 2));
+  if (Math.abs(Math.sin((du * 0.6 + dv) * 9 + seed)) > 0.9) col = mix(col, [60, 18, 10], 0.8);   // grill marks
+  if (speck(u, v, 0.025, 0.3, seed + 3, 0.45) >= 0) col = mix(col, [120, 30, 16], 0.6);           // wrinkled skin
+  const sd = Math.hypot(du + 0.15, dv + 0.35), sa = Math.atan2(dv + 0.35, du + 0.15);
+  if (sd < 0.28 * (0.55 + 0.45 * Math.cos(5 * sa))) { col = [84, 124, 50]; h += 0.02; }          // calyx
+  return { h, col, gloss: 0.95 };
+}
+
+// Material at plate coordinates (u, v): oval of radius 1. Returns height, colour, glossiness.
+function plateSample(u, v, t) {
+  const d = Math.hypot(u, v);
+  if (d > 1) return null;
+  const ang = Math.atan2(v, u);
+
+  // Ceramic rim: two blue lines with a Turkish-style motif between them
+  if (d > 0.86) {
+    const k = (d - 0.86) / 0.14;
+    let col = WHITE;
+    if (Math.abs(d - 0.878) < 0.007 || Math.abs(d - 0.982) < 0.007) col = BLUE;
+    else if (d > 0.9 && d < 0.965) {
+      const m = Math.sin(ang * 30), band = Math.abs(d - 0.932) / 0.03;
+      if (m > 0.35 && band < 1 - (1 - m) * 1.2) col = BLUE;                    // tulip-like petals
+      else if (m < -0.9 && band < 0.4) col = [196, 52, 40];                    // red dots between them
+    }
+    return { h: 0.1 * Math.sin(k * Math.PI), col, gloss: 0.9 };
+  }
+  let h = 0, col = WHITE, gloss = 0.75;
+
+  // Pide bread cubes under everything, soaked with tomato sauce
+  const fu = u + 0.02, fv = v;
+  const df = Math.hypot(fu / 0.8, fv / 0.78);
+  const a = Math.atan2(fv, fu);
+  const sauceR = 0.86 + 0.07 * Math.sin(6 * a + 1) + 0.04 * Math.sin(13 * a + 2);
+  if (df < 1) {
+    const gu = (fu + 5) / 0.075 + 0.3 * Math.sin(fv * 20), gv = (fv + 5) / 0.075;
+    const ix = Math.floor(gu), iy = Math.floor(gv);
+    const fx = gu - ix, fy = gv - iy;
+    const edge = Math.min(fx, 1 - fx, fy, 1 - fy);
+    const rnd = hash(ix, iy);
+    if (edge < 0.09 || (df > 0.9 && rnd < (df - 0.9) * 10)) {
+      h = 0.05; col = [104, 54, 26]; gloss = 0.2;                            // gaps between cubes
+    } else {
+      h = 0.12 + 0.05 * rnd - (edge < 0.2 ? (0.2 - edge) * 0.15 : 0);       // bevelled edges
+      col = edge < 0.2 ? mix([186, 112, 46], [130, 70, 28], rnd)             // golden crust
+                       : mix([232, 196, 138], [206, 160, 100], rnd);         // soft crumb
+      if (edge >= 0.2 && speck(fu, fv, 0.012, 0.35, 11, 0.4) >= 0) col = mix(col, [160, 110, 60], 0.6);   // pores
+      gloss = 0.12;
+    }
+    if (df < sauceR) {                                                     // sauce soaked into the bread
+      const sc = mix(SAUCE, [132, 20, 10], 0.5 + 0.5 * Math.sin(fu * 23 + fv * 17));
+      col = mix(col, sc, df < sauceR - 0.08 ? 0.86 : 0.5);
+      gloss = 0.95; h += 0.01;
+      if (speck(fu, fv, 0.03, 0.2, 5, 0.3) >= 0) { col = [226, 96, 34]; gloss = 1; h += 0.004; }   // butter-oil droplets
+    }
+  } else if (df < sauceR + 0.1 && Math.sin(9 * a) > 0.3) {                 // sauce running onto the plate
+    h = 0.01; col = mix(SAUCE, WHITE, (df - 1) * 6); gloss = 0.95;
+  }
+
+  // Döner: a darker bed of meat in the middle, with every landed slice drawn on top of it
+  let onMeat = false;
+  if (fill > 0) {
+    const rm = moundRadius(fill);
+    const dm = Math.hypot((u - MOUND_U) / rm, (v - MOUND_V) / (rm * 0.92));
+    if (dm < 1) {
+      onMeat = true;
+      h = moundHeight(u, v);
+      const grain = hash(Math.floor(u * 90), Math.floor(v * 90));
+      col = mix([140, 66, 30], [84, 36, 16], grain * 0.7);                 // meat in the gaps, in shadow
+      gloss = 0.3;
+    }
+  }
+  const hit = pieces.length ? pieceAt(u, v) : null;
+  let sheet = null;                                     // direction of the meat sheet under this point
+  if (hit) {
+    onMeat = true;
+    const { p, along, edge } = hit;
+    // A thin sheet: flat in the middle, gently rippled along its length, edges curling up
+    h = moundHeight(u, v) + 0.03 + p.stack * 0.03
+      + 0.02 * Math.sin(along * Math.PI * 1.5 + p.wave) + 0.035 * edge * edge * edge;
+    // Smooth colour: browned on one side, a single fat line along the sheet, crispy rim
+    const across = (edge * Math.sign(Math.sin(p.wave + 1)) + 1) / 2;
+    col = mix(p.look[0], p.look[1], clamp(p.tone * 0.6 + across * 0.4));
+    const fatLine = Math.abs(edge - 0.35 - 0.1 * p.tone);
+    if (fatLine < 0.06) col = mix(col, FAT, 0.5 * (1 - fatLine / 0.06));
+    col = mix(col, CHAR, clamp((edge - 0.72) * 3.5) * 0.8);
+    col = mix(col, CHAR, clamp((Math.abs(along) - 0.85) * 6) * 0.6);
+    if (edge > 0.93 || Math.abs(along) > 0.97) col = mix(col, [34, 14, 6], 0.8);   // thin outline
+    const age = t - p.born;
+    gloss = age < 1200 ? 1 - age / 1600 : 0.45;
+    sheet = p.ang;
+  }
+  if (onMeat) {
+    // At the end: tomato sauce drizzled over the meat
+    const drizzle = Math.sin(u * 7 + v * 3 + 1.5) + 0.6 * Math.sin(u * 13 - v * 5);
+    if (drizzle > 1.05 + (1 - dressed) * 2) {
+      col = mix(col, mix(SAUCE, [210, 60, 30], clamp(drizzle - 1.3)), 0.9); gloss = 0.95; h += 0.008;
+    }
+  }
+
+  // Yogurt dollop on the left, swirled, with pul biber and dried mint on top
+  const yu = u + 0.58, yv = v - 0.2;
+  const dy = Math.hypot(yu / 0.26, yv / 0.3);
+  if (dy < 1) {
+    const ya = Math.atan2(yv, yu);
+    const yh = 0.1 + 0.36 * Math.pow(1 - dy * dy, 0.6) + 0.02 * Math.sin(ya * 2 + dy * 18);
+    if (yh > h) {
+      h = yh; gloss = 0.55; sheet = null;
+      col = mix([248, 246, 238], [226, 222, 210], 0.5 + 0.5 * Math.sin(ya * 2 + dy * 18));
+      col = mix(col, [228, 150, 128], clamp((dy - 0.84) / 0.16) * 0.6);   // pink where it meets the sauce
+      if (dressed > 0.3 && dy < 0.8) {
+        if (speck(u, v, 0.018, 0.12, 21, 0.4) >= 0) col = [172, 36, 16];   // pul biber flakes
+        else if (speck(u, v, 0.02, 0.06, 33, 0.35) >= 0) col = [100, 124, 62];   // dried mint
+      }
+    }
+  }
+
+  // Grilled tomatoes and roasted peppers
+  for (const item of [
+    tomatoAt(u, v, 0.55, 0.45, 0.15, 1),
+    tomatoAt(u, v, 0.3, 0.62, 0.11, 4),
+    pepperAt(u, v, [0.36, -0.52], [0.8, 0.08], 0.08, 0.06, 2),
+    pepperAt(u, v, [-0.3, -0.64], [-0.8, -0.2], -0.07, 0.05, 7),
+  ]) {
+    if (item && item.h > h) { ({ h, col, gloss } = item); sheet = null; }
+  }
+
+  // Chopped parsley leaves sprinkled over everything at the end
+  if (dressed > 0.5 && df < 0.95) {
+    const leaf = speck(u, v, 0.045, 0.16, 17, 0.32);
+    if (leaf >= 0) { col = mix(PARSLEY, [120, 190, 80], 1 - leaf); h += 0.01; gloss = 0.4; sheet = null; }
+  }
+  return { h, col, gloss, sheet };
+}
+
+// Stroke character for a sheet lying at plate angle `ang`, as it appears on screen
+function sheetChar(ang, A, B, lum) {
+  const sx = Math.cos(ang) * A * CHAR_ASPECT, sy = Math.sin(ang) * B;   // on-screen direction
+  let deg = Math.atan2(sy, sx) * 180 / Math.PI;
+  if (deg < 0) deg += 180;
+  if (lum < 0.12) return ".";
+  if (deg < 25 || deg > 155) return lum < 0.3 ? "-" : lum < 0.55 ? "~" : "=";
+  if (deg < 65) return lum < 0.3 ? "`" : "\\";
+  if (deg < 115) return lum < 0.3 ? ":" : "|";
+  return lum < 0.3 ? "," : "/";
+}
+
+// The plate is expensive, so it is only redrawn when something about it changes
+// (new slices are batched to at most ~10 redraws a second); otherwise the last render is replayed.
+let plateCache = { key: "", cells: [], time: 0, count: 0 };
+function drawPlate(px, py, zoom, tilt, time, quality) {
+  const key = [px, py, zoom, tilt, dressed, quality].join();
+  const sameView = key === plateCache.key;
+  if (sameView && (pieces.length === plateCache.count || time - plateCache.time < 100)) {
+    for (const [x, y, ch, col] of plateCache.cells) putCell(x, y, ch, col);
+    return;
+  }
+  const cells = [];
+  plateCache = { key, cells, time, count: pieces.length };
+  const put = (x, y, ch, col) => { cells.push([x, y, ch, col]); putCell(x, y, ch, col); };
+
+  const A = PLATE_A * zoom;                              // columns per plate unit
+  const B = PLATE_A * zoom * CHAR_ASPECT * tilt;         // rows per plate unit
+  const L = norm([-0.45, -0.6, 0.7]);
+  const e = 0.01;
+  const steps = quality === "high" ? 3 : 1;
+  // The closer the camera gets, the brighter the plate is lit (up to ~45% brighter when zoomed in)
+  const bright = clamp((zoom - 1) / (ZOOM - 1));
+  const ambient = 0.3 + 0.15 * bright, gain = 1 + 0.3 * bright;
+
+  for (let y = Math.floor(py - B * 1.4); y <= Math.ceil(py + B * 1.15); y++) {
+    for (let x = Math.floor(px - A * 1.1); x <= Math.ceil(px + A * 1.1); x++) {
+      const u = (x - px) / A, vs = (y - py) / B;
+      // Find the surface point that appears at this cell once its height lifts it up the screen
+      let v = vs, m = null;
+      for (let i = 0; i < steps; i++) {
+        m = plateSample(u, v, time);
+        v = vs + (m ? m.h : 0) * LIFT;
+      }
+      m = plateSample(u, v, time);
+      if (!m) {
+        continue;
+      }
+      const mx = plateSample(u + e, v, time), my = plateSample(u, v + e, time);
+      const hx = ((mx ? mx.h : 0) - m.h) / e, hy = ((my ? my.h : 0) - m.h) / e;
+      const n = norm([-hx * 0.3, -hy * 0.3, 1]);
+      const diff = Math.max(0, dot(n, L));
+      const reflZ = 2 * dot(n, L) * n[2] - L[2];
+      const spec = Math.pow(Math.max(0, reflZ), 24) * m.gloss;
+
+      // Shadows cast by taller food (peppers, tomatoes, yogurt, meat) away from the light
+      let shadow = 1;
+      if (quality === "high" || zoom < 1.5) {
+        const s1 = plateSample(u - 0.035, v - 0.045, time);
+        const s2 = plateSample(u - 0.07, v - 0.09, time);
+        if ((s1 && s1.h > m.h + 0.04) || (s2 && s2.h > m.h + 0.08)) shadow = 0.6;
+      }
+      const lit = (ambient + 0.8 * diff) * gain * (shadow < 1 ? lerp(0.6, 0.75, bright) : 1);
+      const sp = spec * shadow;
+      const col = [
+        m.col[0] * lit + sp * 150,
+        m.col[1] * lit + sp * 145,
+        m.col[2] * lit + sp * 135,
+      ];
+      // Keep the hue when brightening: if a channel would clip (turning browns yellow), scale all down
+      const peak = Math.max(col[0], col[1], col[2]);
+      if (peak > 255) for (let c = 0; c < 3; c++) col[c] *= 255 / peak;
+      if (m.sheet !== null && m.sheet !== undefined) {
+        // Meat sheets are drawn with strokes that follow the sheet, so they read as flat slices
+        put(x, y, sheetChar(m.sheet, A, B, lumOf(col)), col);
+        continue;
+      }
+      const grain = hash(x, y) - 0.5;
+      put(x, y, shade(Math.pow(clamp(lumOf(col) * 0.92 + grain * 0.06), 0.85)), col);
+    }
+  }
+}
+
+// Steam curling up from the hot plate
+function drawSteam(px, py, zoom, tilt, time, amount) {
+  const B = PLATE_A * zoom * CHAR_ASPECT * tilt;
+  for (let i = 0; i < 26; i++) {
+    const life = (time / 3200 + hash(i, 3)) % 1;
+    const x = px + (hash(i, 8) - 0.5) * PLATE_A * zoom * 0.9 + Math.sin(time / 600 + i * 1.7) * 3 * life;
+    const y = py - B * 0.4 - life * B * 1.4;
+    const k = Math.sin(life * Math.PI) * amount;
+    put(x, y, life < 0.4 ? "(" : life < 0.7 ? "~" : ")", [150 * k, 150 * k, 155 * k]);
+  }
+}
+
+// =====================================================================
+// Scene timeline:
+//   build (döner is stacked onto the stick) -> plate (plate + knife arrive) -> cut
+//   -> serve (döner leaves, background fades, plate moves to the centre and zooms)
+//   -> hold (steam rises and fades) -> fade (plate gently disappears)
+//   -> done (animation stops; click / tap / Space plays it again)
+// =====================================================================
+const ZOOM = (W * 0.47) / PLATE_A;
+const SERVE_TILT = 0.62;
+const DURATION = { build: 3800, plate: 1600, serve: 2200, hold: 5000, fade: 1800 };
+let phase = "build", phaseStart = 0;
+
+function restart() {
+  const stopped = phase === "done";
+  phase = "build";
+  phaseStart = performance.now();
+  clearPieces();
+  slices = [];
+  plateCache = { key: "", cells: [], time: 0, count: 0 };
+  dressed = 0;
+  lastTime = phaseStart;
+  if (stopped) { last = 0; requestAnimationFrame(frame); }
+}
+addEventListener("pointerdown", restart);
+addEventListener("keydown", e => { if (e.key === " " || e.key === "Enter") restart(); });
+
+function drawHint(text) {
+  const x0 = Math.round((W - text.length) / 2), y = Math.round(H / 2);
+  for (let i = 0; i < text.length; i++) put(x0 + i, y, text[i], [120, 110, 100]);
+}
+
+function frame(time) {
+  if (time - last < 1000 / FPS) { requestAnimationFrame(frame); return; }
+  last = time;
+
+  // Advance the timeline
+  const elapsed = time - phaseStart;
+  const next = { build: "plate", plate: "cut", cut: "serve", serve: "hold", hold: "fade", fade: "done" };
+  if ((phase === "cut" && fill >= 1 && slices.length === 0) ||
+      (phase in DURATION && elapsed > DURATION[phase])) {
+    phase = next[phase];
+    phaseStart = time;
+  }
+  const k = phase in DURATION ? clamp((time - phaseStart) / DURATION[phase]) : 1;
+
+  // Per-phase values
+  let donerAlpha = 1, grow = 1, plateAlpha = 1, plateScale = 1, knifeIn = 1, cam = 0;  // cam 1 = served & zoomed
+  if (phase === "build") { grow = k; plateAlpha = 0; knifeIn = 0; }
+  if (phase === "plate") { plateAlpha = clamp(k * 2); plateScale = ease(k); knifeIn = clamp((k - 0.3) / 0.7); }
+  if (phase === "serve") { donerAlpha = 1 - clamp(k * 2); cam = ease(k); }
+  if (phase === "hold") { donerAlpha = 0; cam = 1; }
+  if (phase === "fade") { donerAlpha = 0; cam = 1; plateAlpha = 1 - ease(k); }
+  if (phase === "done") { donerAlpha = 0; cam = 1; plateAlpha = 0; }
+  dressed = phase === "serve" ? ease(k) : (phase === "hold" || phase === "fade") ? 1 : 0;
+
+  grid = Array.from({ length: H }, () => Array(W).fill(" "));
+  colors = Array.from({ length: H }, () => Array(W).fill(null));
+
+  ALPHA = 1;                               // no background: everything sits on a plain dark screen
+
+  ALPHA = donerAlpha;
+  if (donerAlpha > 0) {
+    drawStick(clamp(grow / 0.2));
+    drawMeat(time, time / 1000 * 0.9, clamp((grow - 0.15) / 0.85), phase === "cut");
+  }
+
+  const px = lerp(PLATE_X, W / 2, cam);
+  const py = lerp(PLATE_Y, H / 2 + 10, cam);
+  const zoom = Math.max(0.03, lerp(1, ZOOM, cam) * plateScale);
+  const tilt = lerp(PLATE_TILT, SERVE_TILT, cam);
+  ALPHA = plateAlpha;
+  // Low quality only while the camera is moving; every resting view is rendered in full detail
+  if (plateAlpha > 0) drawPlate(px, py, zoom, tilt, time, phase === "serve" ? "low" : "high");
+  if (phase === "serve" && cam > 0.6) drawSteam(px, py, zoom, tilt, time, (cam - 0.6) / 0.4);
+  if (phase === "hold") drawSteam(px, py, zoom, tilt, time, 1 - ease(clamp((k - 0.4) / 0.6)));
+
+  ALPHA = donerAlpha;
+  if (donerAlpha > 0 && knifeIn > 0) drawKnife(time, phase === "cut" && fill < 1, knifeIn);
+  ALPHA = 1;
+  drawSlices(time);
+  if (phase === "done") drawHint("click anywhere to play again");
+
+  // Build HTML, joining neighbours whose colour rounds to the same value
+  let html = "";
+  for (let y = 0; y < H; y++) {
+    let text = "", key = null;
+    const flush = () => { if (text) html += key ? `<span style="color:${key}">${text}</span>` : text; text = ""; };
+    for (let x = 0; x < W; x++) {
+      const c = colors[y][x];
+      const kc = c ? `rgb(${Math.min(255, Math.round(c[0] / 8) * 8)},${Math.min(255, Math.round(c[1] / 8) * 8)},${Math.min(255, Math.round(c[2] / 8) * 8)})` : null;
+      if (kc !== key) { flush(); key = kc; }
+      // Every drawn character becomes a letter of "eliz", so each row spells eliz-eliz-eliz...
+      // (colour still carries the picture; the replay hint stays readable)
+      const ch = phase === "done" || grid[y][x] === " " ? grid[y][x] : NAME[(x + y) % NAME.length];
+      text += ESC[ch] || ch;
+    }
+    flush();
+    html += "\n";
+  }
+  screen.innerHTML = html;
+  if (phase !== "done") requestAnimationFrame(frame);   // finished: the last frame stays on screen
+}
+let last = 0;
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
